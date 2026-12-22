@@ -49,8 +49,9 @@ RUN set -eux; \
 # ---- 阶段 2：运行镜像 -------------------------------------------------------
 FROM debian:12-slim
 
-ARG APP_VERSION=1.1.9
+ARG APP_VERSION=1.1.10
 ARG CLIENT_VERSION=unknown
+ARG KASMVNC_VERSION=1.5.2
 
 LABEL org.opencontainers.image.title="115nas" \
       org.opencontainers.image.description="115 生活 Linux 客户端（Docker + KasmVNC 版）" \
@@ -58,7 +59,8 @@ LABEL org.opencontainers.image.title="115nas" \
       org.opencontainers.image.version="${APP_VERSION}" \
       org.opencontainers.image.source="https://github.com/xheia/115nas-docker" \
       115nas.version="${APP_VERSION}" \
-      115nas.client-version="${CLIENT_VERSION}"
+      115nas.client-version="${CLIENT_VERSION}" \
+      115nas.kasmvnc-version="${KASMVNC_VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
@@ -109,8 +111,11 @@ RUN set -eux; \
 # ---- KasmVNC ---------------------------------------------------------------
 # 从官方 GitHub Release 取 bookworm 包并校验 sha256（版本变了要同时改 sha，
 # 避免「悄悄换了一个二进制」）。perl 依赖由 apt-get -f 自动补齐。
-ARG KASMVNC_VERSION=1.5.2
 ARG KASMVNC_SHA256=5f4bfda43e89178782eac37ae463b1d95d16ac5e45da8b7989ec75404e764993
+# 上游 1.5.2 的 Web 前端 (@kasmtech/novnc) package.json 里 version 仍是 1.3.0，
+# 设置面板底部直接用它显示「版本: 1.3.0」，容易被误判成镜像没升级。前端本体
+# 已是 1.5.2 的新版（含 WebP 压缩、线程解码等 1.4+ 选项），这里只把展示字段
+# 对齐服务端版本，不改动任何逻辑文件；版本升级时随 KASMVNC_VERSION 自动跟进。
 RUN set -eux; \
     apt-get update; \
     curl -fsSL --retry 3 -m 300 -o /tmp/kasmvnc.deb \
@@ -120,7 +125,10 @@ RUN set -eux; \
     apt-get install -y -f --no-install-recommends; \
     rm -rf /var/lib/apt/lists/* /tmp/kasmvnc.deb; \
     (command -v Xkasmvnc || command -v Xvnc) >/dev/null; \
-    test -d /usr/share/kasmvnc/www
+    test -d /usr/share/kasmvnc/www; \
+    sed -i 's/^  "version": "[^"]*",/  "version": "'"${KASMVNC_VERSION}"'",/' \
+      /usr/share/kasmvnc/www/package.json; \
+    grep -q '"version": "'"${KASMVNC_VERSION}"'"' /usr/share/kasmvnc/www/package.json
 
 # ---- 字体：只留常规 + 粗体 --------------------------------------------------
 COPY --from=fonts /fonts-out/ /usr/share/fonts/opentype/noto/

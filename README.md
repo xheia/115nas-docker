@@ -55,20 +55,35 @@ services:
 镜像同时带 label `115nas.client-version`，可以直接查：
 
 ```bash
-docker inspect --format '{{index .Config.Labels "115nas.client-version"}}' ghcr.io/xheia/115nas-docker:1.1.6
+docker inspect --format '{{index .Config.Labels "115nas.client-version"}}' ghcr.io/xheia/115nas-docker:1.1.10
 ```
+
+显示栈 KasmVNC 的版本由 Dockerfile 的 `KASMVNC_VERSION` 固定并校验官方 SHA256；运行中的容器可以这样核对：
+
+```bash
+docker exec 115nas dpkg-query -W -f='${Version}\n' kasmvncserver
+docker inspect --format '{{index .Config.Labels "115nas.kasmvnc-version"}}' ghcr.io/xheia/115nas-docker:1.1.10
+```
+
+> **关于设置面板底部的「版本」**：它显示的是 KasmVNC 内置 Web 前端（`@kasmtech/novnc`）的
+> `package.json` 版本号。上游 1.5.x deb 里这个字段仍停在 `1.3.0`，容易误判成镜像没升级；
+> 前端本体其实已是 1.5.2 的新版（含 WebP 压缩、线程解码等 1.4+ 选项）。本镜像构建时
+> 把该展示字段对齐为 `KASMVNC_VERSION`，因此面板显示与服务端版本一致；真实服务端版本
+> 以上面的 `dpkg-query` / 镜像 label 为准。
 
 | 本项目   | 内置 115 客户端 | 主要变化                                        |
 | ----- | ---------- | ------------------------------------------- |
+| 1.1.10 | 37.3.3     | Web 前端版本显示对齐服务端 KasmVNC 1.5.2；自动发版同步 README |
+| 1.1.9 | 37.3.3     | 115 客户端 37.3.2 → 37.3.3；KasmVNC 1.5.2 |
 | 1.1.8 | 37.3.2     | 下载与上传统一到 `./downloads`；启动日志去重；客户端反复崩溃会告警     |
 | 1.1.7 | 37.3.2     | 登录用户名与口令配对（`VNC_USER`）；诊断页不再误报 WebSocket 失败 |
 | 1.1.6 | 37.3.2     | 显示栈换成 KasmVNC（三进程合一）、单端口、诊断页与 `115nas-diag` |
 | 1.1.5 | 37.3.2     | 每版一个客户端镜像；修正帧率探测                            |
 | 1.1.4 | 37.3.1     | 停止容器时让客户端自己退出，传输队列能落盘                       |
 
-115 官方发新客户端时，定时任务会**自动发一版**：递增版本号 → 构建 + 冒烟测试 → 推镜像 →  
-打附注 tag（并建一条 GitHub Release）。**tag 说明里写明内置的官方 deb 版本**，所以  
-「哪个镜像对应哪版 115」以 tag 为准（上表只记主要节点）：
+115 官方发新客户端时，定时任务会**自动发一版**：递增版本号 → 同步更新上表 → 构建 + 冒烟测试 → 推镜像 →  
+打附注 tag（并建一条 GitHub Release）。**tag 说明里写明内置的官方 deb 版本**，与上方版本表  
+互为对照（上表只记主要节点，自动发版时由 CI 追加；更早的版本以 tag 说明为准）：
 
 ```bash
 git tag -l -n6 'v*'     # 版本号 + 说明（含内置 deb 版本、上游地址）
@@ -77,7 +92,7 @@ git tag -l -n6 'v*'     # 版本号 + 说明（含内置 deb 版本、上游地�
 `latest` 跟着最新发版走；想冻结就用具体版本号：
 
 ```bash
-docker compose pull && docker compose up -d      # image: ...:1.1.6
+docker compose pull && docker compose up -d      # image: ...:1.1.10
 docker exec 115nas dpkg-query -W -f='${Version}\n' 115life   # 确认实际装的客户端版本
 ```
 

@@ -4,8 +4,9 @@ name: Publish Docker image
 #   1) 打版本标签推送：git tag v1.1.6 && git push origin v1.1.6
 #      手工发版 —— 产出 :1.1.6 与 :latest。
 #   2) 定时（每周三 18:00 北京时间）：检查 115 官方 Linux 客户端是否有新版本。
-#      有新 deb 时**自动发一次版**：下载 deb → 本地提交 → 构建 + 冒烟测试 →
-#      通过后推镜像（:1.1.x + latest + main + edge）→ 再推提交并打附注 tag v1.1.x。
+#      有新 deb 时**自动发一次版**：下载 deb → 同步更新 README 版本表 →
+#      本地提交 → 构建 + 冒烟测试 → 通过后推镜像（:1.1.x + latest + main + edge）
+#      → 再推提交并打附注 tag v1.1.x。
 #      没有新 deb 时只做一次 :dev-<sha> 构建（:main / :edge / :latest）。
 #   3) 手动：Actions → Publish Docker image → Run workflow
 #      勾上 dry_run 只做构建 + 冒烟测试（不推送、不提交、不打 tag），验证完再打 tag 发版。
@@ -139,6 +140,52 @@ jobs:
           echo "发版号：v${LATEST} -> v${NEXT}"
           # 让仓库里的默认值跟上发版号（CI 构建时仍会用 --build-arg 覆盖）
           sed -i "s/^ARG APP_VERSION=.*/ARG APP_VERSION=${NEXT}/" Dockerfile
+
+          # 同步更新 README 版本表与示例版本号：否则版本表会停在最后一次手工
+          # 维护的节点（1.1.9 自动发版时就没同步），用户查不到新镜像对应哪版
+          # 115 / KasmVNC。KasmVNC 版本号直接读 Dockerfile，不另维护一份常量。
+          # 失败时让 set -e 中断，避免发出「代码已更新、说明还是旧的」的版本。
+          python3 - "$NEXT" "$PREV" "$UP" <<'PY'
+          import re, sys
+          ver, prev, up = sys.argv[1:4]
+          dockerfile = open('Dockerfile', encoding='utf-8').read()
+          m = re.search(r'^ARG KASMVNC_VERSION=([0-9.]+)$', dockerfile, re.M)
+          kasm = m.group(1) if m else 'unknown'
+          path = 'README.md'
+          lines = open(path, encoding='utf-8').read().splitlines(keepends=True)
+          sec = next((i for i, l in enumerate(lines) if l.startswith('## 版本')), None)
+          if sec is None:
+              raise SystemExit('README.md 找不到 ## 版本 段落')
+          sep = None
+          for i in range(sec + 1, len(lines)):
+              if lines[i].startswith('## '):
+                  break
+              if lines[i].startswith('| ---'):
+                  sep = i
+                  break
+          if sep is None:
+              raise SystemExit('README.md 找不到版本表表头分隔行')
+          end = sep + 1
+          while end < len(lines) and lines[end].lstrip().startswith('|'):
+              end += 1
+          rows = [l for l in lines[sep + 1:end] if not l.startswith('| ---')]
+          new_row = f'| {ver} | {up}     | 115 客户端 {prev} → {up}；KasmVNC {kasm} |\n'
+          if any(re.match(r'^\|\s*' + re.escape(ver) + r'\s*\|', l) for l in rows):
+              print(f'README 版本表已有 {ver}，跳过追加')
+          else:
+              rows.insert(0, new_row)
+              lines[sep + 1:end] = rows[:10]
+              print(f'README 版本表已追加 {ver} / {up} / KasmVNC {kasm}')
+          text = ''.join(lines)
+          # 示例里的版本号也跟着走，避免用户复制命令查的是旧 tag
+          text2 = re.sub(r'(ghcr\.io/xheia/115nas-docker:)\d+\.\d+\.\d+',
+                         lambda m: m.group(1) + ver, text)
+          text2 = re.sub(r'(# image: \S+:)\d+\.\d+\.\d+',
+                         lambda m: m.group(1) + ver, text2)
+          if text2 != text:
+              print(f'README 示例版本号已同步到 {ver}')
+          open(path, 'w', encoding='utf-8', newline='').write(text2)
+          PY
 
           # 只保留最近 KEEP 个版本：deb 一旦进过 git 历史就永久占空间（约 80MB/版）。
           # 更早客户端的镜像已在 registry，仍可 pull，只是不能再重建。
@@ -292,6 +339,19 @@ jobs:
                  echo "::error::容器内：$(docker exec smoke sh -c 'ls -l /usr/share/kasmvnc/www/diag.html 2>&1; grep -a 诊断页 /logs/entrypoint.log 2>/dev/null' 2>/dev/null | tr '\n' '|')"
                  FAIL=1 ;;
           esac
+
+          # ②b 设置面板底部的「版本」必须与服务端 KasmVNC 版本一致。
+          #     上游 @kasmtech/novnc 的 package.json 停在 1.3.0，Dockerfile 构建时
+          #     已对齐为 KASMVNC_VERSION；这条校验防止上游改文件布局后悄悄失效。
+          KASM_VER=$(sed -n 's/^ARG KASMVNC_VERSION=//p' Dockerfile | head -1)
+          WEB_VER=$(docker exec smoke grep -o '"version": "[^"]*"' \
+                    /usr/share/kasmvnc/www/package.json 2>/dev/null | head -1 | cut -d'"' -f4 || true)
+          if [ "$WEB_VER" = "$KASM_VER" ]; then
+            echo "OK  设置面板版本与服务端 KasmVNC 一致（$WEB_VER）"
+          else
+            echo "::error::设置面板版本($WEB_VER)与服务端 KasmVNC($KASM_VER)不一致，构建时对齐步骤失效"
+            FAIL=1
+          fi
 
           # ③ WebSocket 握手必须是 101（绕过反代时，容器内的这一段必须自证可用）。
           #    KasmVNC 的服务端是自研 HTTP/WS 栈，握手时**强制要求两个头**：
@@ -490,8 +550,8 @@ jobs:
             git fetch origin main && git rebase origin/main && git push origin HEAD:main
           }
 
-          # ② 附注 tag：说明里必须写明内置的官方 deb 版本，这是「哪个镜像对应
-          #    哪版 115」的唯一权威记录（README 的对照表是人工维护的，会落后）
+          # ② 附注 tag：说明里必须写明内置的官方 deb 版本，与 README 版本表
+          #    互为对照（README 由上面的步骤在自动发版时同步，更早版本以 tag 为准）
           if git rev-parse -q --verify "refs/tags/v${V}" >/dev/null 2>&1; then
             echo "v${V} 已存在，跳过打 tag"
             exit 0
